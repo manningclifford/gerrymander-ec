@@ -12,7 +12,7 @@ type Props = {
   mergeSourceId: string | null;
   onFlip: (id: string) => void;
   onRename: (id: string, name: string) => void;
-  onSplit: (id: string) => void;
+  onDrawDistricts: (id: string) => void;
   onUnsplit: (splitGroupId: string) => void;
   onStartMerge: (id: string) => void;
   onUnmerge: (id: string) => void;
@@ -23,7 +23,7 @@ export default function RegionTable({
   mergeSourceId,
   onFlip,
   onRename,
-  onSplit,
+  onDrawDistricts,
   onUnsplit,
   onStartMerge,
   onUnmerge,
@@ -171,11 +171,11 @@ export default function RegionTable({
                   <div className="flex items-center gap-1 justify-end">
                     {!isSplit && !isMerged && (
                       <button
-                        onClick={() => onSplit(r.id)}
+                        onClick={() => onDrawDistricts(r.id)}
                         className="text-xs px-2 py-0.5 rounded transition-colors whitespace-nowrap font-medium"
                         style={{ background: "#ede9fe", color: "#5b21b6" }}
                       >
-                        Split
+                        Draw
                       </button>
                     )}
                     {isSplit && r.splitGroupId && (

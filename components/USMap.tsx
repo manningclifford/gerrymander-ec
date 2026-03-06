@@ -16,12 +16,16 @@ export const PARTY_COLORS = {
 
 type Props = {
   fipsMap: Map<string, Region[]>;        // state FIPS → regions
-  countyColorMap: Map<string, string>;   // county FIPS → hex color (for split states)
+  countyColorMap: Map<string, string>;   // county FIPS → hex color (for split/interactive states)
   countyDemMap: Map<string, number>;     // county FIPS → demPct (for preview coloring)
   splitStateFips: Set<string>;           // states whose counties are shown instead of outlines
   mergeSourceId: string | null;
+  interactiveStateFips: string | null;
+  interactiveCountyDistrict: Map<string, string>;
+  interactiveDistrictDem: Map<string, number>;
   onStateClick: (fips: string, regions: Region[], x: number, y: number) => void;
   onMergeTarget: (fips: string) => void;
+  onInteractiveCountyClick: (countyFips: string) => void;
 };
 
 export default function USMap({
@@ -30,8 +34,12 @@ export default function USMap({
   countyDemMap,
   splitStateFips,
   mergeSourceId,
+  interactiveStateFips,
+  interactiveCountyDistrict,
+  interactiveDistrictDem,
   onStateClick,
   onMergeTarget,
+  onInteractiveCountyClick,
 }: Props) {
   const [tooltip, setTooltip] = useState<{ x: number; y: number; text: string } | null>(null);
 
@@ -61,26 +69,43 @@ export default function USMap({
     (geo: { id: string }, evt: React.MouseEvent) => {
       const countyFips = String(geo.id).padStart(5, "0");
       const stateFips = countyFips.slice(0, 2);
+      // In interactive district edit mode, cycle the clicked district
+      if (interactiveStateFips === stateFips) {
+        onInteractiveCountyClick(countyFips);
+        return;
+      }
       const rs = fipsMap.get(stateFips);
       if (!rs) return;
       if (mergeSourceId !== null) onMergeTarget(stateFips);
       else onStateClick(stateFips, rs, evt.clientX, evt.clientY);
     },
-    [fipsMap, mergeSourceId, onStateClick, onMergeTarget]
+    [fipsMap, mergeSourceId, interactiveStateFips, onStateClick, onMergeTarget, onInteractiveCountyClick]
   );
 
   const handleCountyHover = useCallback(
     (geo: { id: string }, evt: React.MouseEvent) => {
       const countyFips = String(geo.id).padStart(5, "0");
       const stateFips = countyFips.slice(0, 2);
+      const countyName = (geo as any).properties?.name ?? countyFips;
+
+      // In interactive mode: show district D/R
+      if (interactiveStateFips === stateFips) {
+        const districtId = interactiveCountyDistrict.get(countyFips);
+        const demPct = districtId != null ? interactiveDistrictDem.get(districtId) : undefined;
+        const distNum = districtId?.split("-")[1];
+        const lean = demPct != null ? `D ${demPct}% / R ${100 - demPct}%` : "";
+        const label = distNum ? `District ${distNum}` : "District";
+        setTooltip({ x: evt.clientX, y: evt.clientY, text: `${countyName} → ${label} · ${lean}` });
+        return;
+      }
+
       const rs = fipsMap.get(stateFips);
       const regionName = rs?.find(r => r.countyFips?.includes(countyFips))?.name ?? "Split state";
-      const countyName = (geo as any).properties?.name ?? countyFips;
       const demPct = countyDemMap.get(countyFips);
       const lean = demPct != null ? ` · D ${demPct}% / R ${100 - demPct}%` : "";
       setTooltip({ x: evt.clientX, y: evt.clientY, text: `${countyName} County → ${regionName}${lean}` });
     },
-    [fipsMap, countyDemMap]
+    [fipsMap, countyDemMap, interactiveStateFips, interactiveCountyDistrict, interactiveDistrictDem]
   );
 
   // Build SVG split patterns for states that still use the stripe approach (no county data yet)
@@ -175,18 +200,24 @@ export default function USMap({
               if (!rs) return null;
 
               const isSource = rs.some(r => r.id === mergeSourceId);
+              const region = rs[0];
+              const isMergedConstituent = region.constituentFips.length > 1;
               const fill =
                 rs.length > 1
                   ? `url(#split-${fips})`
-                  : PARTY_COLORS[rs[0].party];
+                  : PARTY_COLORS[region.party];
+
+              // Suppress internal borders within merged regions by matching stroke to fill
+              const stroke = isSource ? "#f59e0b" : isMergedConstituent ? PARTY_COLORS[region.party] : "#ffffff";
+              const strokeWidth = isSource ? 3 : isMergedConstituent ? 0.3 : 0.8;
 
               return (
                 <Geography
                   key={geo.rsmKey}
                   geography={geo}
                   fill={fill}
-                  stroke={isSource ? "#f59e0b" : "#ffffff"}
-                  strokeWidth={isSource ? 3 : 0.8}
+                  stroke={stroke}
+                  strokeWidth={strokeWidth}
                   style={{
                     default: { outline: "none", cursor: mergeSourceId ? "crosshair" : "pointer" },
                     hover: { outline: "none", filter: "brightness(1.18)", cursor: mergeSourceId ? "crosshair" : "pointer" },

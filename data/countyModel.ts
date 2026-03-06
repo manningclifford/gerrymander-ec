@@ -186,6 +186,97 @@ export async function computeCountySplit(
   return { counties, pieceStats };
 }
 
+// ── District-group helpers (for interactive district drawing) ─────────────
+
+export type DistrictGroup = {
+  districtId: string;   // "${stateFips}-${districtNum}"
+  lat: number;
+  lng: number;
+  demPct: number;
+  countyFips: string[];
+  estPop: number;
+};
+
+export async function loadStateDistrictGroups(stateFips: string): Promise<{
+  groups: DistrictGroup[];
+  countyToDistrict: Map<string, string>;
+} | null> {
+  const stateInfo = STATE_DATA[stateFips];
+  if (!stateInfo) return null;
+
+  const allFeatures = await getCountyFeatures();
+  const stateFeatures = allFeatures.filter(f => {
+    const id = String(f.id ?? "").padStart(5, "0");
+    return id.startsWith(stateFips) && f.geometry != null;
+  });
+
+  const districts = getStateDistricts(stateFips);
+  if (districts.length === 0) return null;
+
+  const countyData = stateFeatures.map(f => {
+    const fips = String(f.id ?? "").padStart(5, "0");
+    const [lng, lat] = centroid(f.geometry!);
+    const area = approxArea(f.geometry!);
+    let nearestIdx = 0, bestDist = Infinity;
+    districts.forEach((d, i) => {
+      const d2 = dist2(lat, lng, d.lat, d.lng);
+      if (d2 < bestDist) { bestDist = d2; nearestIdx = i; }
+    });
+    return { fips, area, nearestIdx };
+  });
+
+  const weights = countyData.map(d => 1 / Math.sqrt(d.area));
+  const wTotal = weights.reduce((s, w) => s + w, 0);
+  const pops = weights.map(w => Math.round((w / wTotal) * stateInfo.population));
+
+  const byDistrict = new Map<number, Array<{ fips: string; pop: number }>>();
+  countyData.forEach((c, i) => {
+    if (!byDistrict.has(c.nearestIdx)) byDistrict.set(c.nearestIdx, []);
+    byDistrict.get(c.nearestIdx)!.push({ fips: c.fips, pop: pops[i] });
+  });
+
+  const countyToDistrict = new Map<string, string>();
+  const groups: DistrictGroup[] = districts.map((d, i) => {
+    const districtId = `${stateFips}-${d.district}`;
+    const counties = byDistrict.get(i) ?? [];
+    const estPop = counties.reduce((s, c) => s + c.pop, 0);
+    for (const c of counties) countyToDistrict.set(c.fips, districtId);
+    return { districtId, lat: d.lat, lng: d.lng, demPct: d.demPct, countyFips: counties.map(c => c.fips), estPop };
+  });
+
+  return { groups, countyToDistrict };
+}
+
+export function buildInitialDistrictPieces(
+  groups: DistrictGroup[],
+  numPieces: number,
+  axis: SplitAxis = "NS",
+): Map<string, number> {
+  const sorted = [...groups].sort((a, b) =>
+    axis === "NS" ? b.lat - a.lat : a.lng - b.lng
+  );
+  const perPiece = Math.ceil(sorted.length / numPieces);
+  const map = new Map<string, number>();
+  sorted.forEach((g, i) => {
+    map.set(g.districtId, Math.min(Math.floor(i / perPiece), numPieces - 1));
+  });
+  return map;
+}
+
+export function defaultPieceNames(stateName: string, count: number, axis: SplitAxis): string[] {
+  if (axis === "NS") {
+    const labels = ["North", "Upper", "Central", "Lower", "South", "Far South"];
+    if (count === 2) return [`North ${stateName}`, `South ${stateName}`];
+    if (count === 3) return [`North ${stateName}`, `Central ${stateName}`, `South ${stateName}`];
+    return Array.from({ length: count }, (_, i) => `${labels[i] ?? `Part ${i + 1}`} ${stateName}`);
+  } else {
+    const labels = ["West", "West-Central", "Central", "East-Central", "East", "Far East"];
+    if (count === 2) return [`West ${stateName}`, `East ${stateName}`];
+    if (count === 3) return [`West ${stateName}`, `Central ${stateName}`, `East ${stateName}`];
+    return Array.from({ length: count }, (_, i) => `${labels[i] ?? `Part ${i + 1}`} ${stateName}`);
+  }
+}
+
 // ── Visual helpers ─────────────────────────────────────────────────────────
 
 // County fill color on a continuous blue→red gradient based on demPct

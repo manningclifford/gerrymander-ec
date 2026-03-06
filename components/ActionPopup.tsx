@@ -11,7 +11,7 @@ type Props = {
   y: number;
   onClose: () => void;
   onFlip: (id: string) => void;
-  onSplit: (id: string) => void;
+  onDrawDistricts: (id: string) => void;
   onUnsplit: (splitGroupId: string) => void;
   onStartMerge: (id: string) => void;
   onUnmerge: (id: string) => void;
@@ -44,7 +44,7 @@ export default function ActionPopup({
   y,
   onClose,
   onFlip,
-  onSplit,
+  onDrawDistricts,
   onUnsplit,
   onStartMerge,
   onUnmerge,
@@ -150,11 +150,11 @@ export default function ActionPopup({
 
                 {!isMerged && (
                   <Btn
-                    onClick={() => { onSplit(r.id); onClose(); }}
+                    onClick={() => { onDrawDistricts(r.id); onClose(); }}
                     className="bg-indigo-50 text-indigo-700 hover:bg-indigo-100 mt-1"
                     style={{ fontWeight: 600 }}
                   >
-                    Split into multiple states…
+                    Draw districts…
                   </Btn>
                 )}
 
