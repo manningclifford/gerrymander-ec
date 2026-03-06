@@ -132,8 +132,8 @@ export default function Home() {
   }, [interactiveEdit]);
 
   const ev = useMemo(() => totalEVs(regions), [regions]);
-  const dSen = useMemo(() => regions.filter(r => r.party === "D").length * 2, [regions]);
-  const rSen = useMemo(() => regions.filter(r => r.party === "R").length * 2, [regions]);
+  const dSen = useMemo(() => regions.reduce((s, r) => s + r.senD, 0), [regions]);
+  const rSen = useMemo(() => regions.reduce((s, r) => s + r.senR, 0), [regions]);
   const totalSen = dSen + rSen;
 
   // Load from URL hash

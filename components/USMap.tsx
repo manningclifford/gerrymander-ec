@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect, useMemo } from "react";
 import { ComposableMap, Geographies, Geography } from "react-simple-maps";
+import { merge as topoMerge } from "topojson-client";
 import { Region } from "@/data/regionModel";
 import { STATE_DATA } from "@/data/stateData";
 import { countyLeanColor } from "@/data/countyModel";
@@ -15,10 +16,10 @@ export const PARTY_COLORS = {
 } as const;
 
 type Props = {
-  fipsMap: Map<string, Region[]>;        // state FIPS → regions
-  countyColorMap: Map<string, string>;   // county FIPS → hex color (for split/interactive states)
-  countyDemMap: Map<string, number>;     // county FIPS → demPct (for preview coloring)
-  splitStateFips: Set<string>;           // states whose counties are shown instead of outlines
+  fipsMap: Map<string, Region[]>;
+  countyColorMap: Map<string, string>;
+  countyDemMap: Map<string, number>;
+  splitStateFips: Set<string>;
   mergeSourceId: string | null;
   interactiveStateFips: string | null;
   interactiveCountyDistrict: Map<string, string>;
@@ -42,34 +43,95 @@ export default function USMap({
   onInteractiveCountyClick,
 }: Props) {
   const [tooltip, setTooltip] = useState<{ x: number; y: number; text: string } | null>(null);
+  const [stateTopo, setStateTopo] = useState<any>(null);
 
-  const handleStateClick = useCallback(
-    (geo: { id: string }, evt: React.MouseEvent) => {
-      const fips = geo.id;
-      const rs = fipsMap.get(fips);
-      if (!rs) return;
-      if (mergeSourceId !== null) onMergeTarget(fips);
-      else onStateClick(fips, rs, evt.clientX, evt.clientY);
+  // Load raw TopoJSON so we can use topojson.merge for clean region boundaries
+  useEffect(() => {
+    fetch(STATE_URL).then(r => r.json()).then(setStateTopo);
+  }, []);
+
+  // Compute one merged GeoJSON feature per non-split-piece region
+  const regionFeatureCollection = useMemo(() => {
+    if (!stateTopo) return null;
+
+    const geomByFips = new Map<string, any>();
+    for (const g of stateTopo.objects.states.geometries) {
+      geomByFips.set(String(g.id).padStart(2, "0"), g);
+    }
+
+    // Collect unique non-split-piece regions
+    const seen = new Set<string>();
+    const uniqueRegions: Region[] = [];
+    for (const rs of fipsMap.values()) {
+      for (const r of rs) {
+        if (!r.isSplitPiece && !seen.has(r.id)) {
+          seen.add(r.id);
+          uniqueRegions.push(r);
+        }
+      }
+    }
+
+    const features = uniqueRegions.flatMap(region => {
+      // States shown at county level get a transparent "ghost" feature for click/hover
+      const atCountyLevel = region.constituentFips.every(f => splitStateFips.has(f));
+      const geoms = region.constituentFips.map(f => geomByFips.get(f)).filter(Boolean);
+      if (geoms.length === 0) return [];
+      const mergedGeom = topoMerge(stateTopo, geoms);
+      return [{
+        type: "Feature" as const,
+        id: region.id,
+        geometry: mergedGeom,
+        properties: {
+          regionId: region.id,
+          firstFips: region.constituentFips[0],
+          atCountyLevel,
+        },
+      }];
+    });
+
+    return { type: "FeatureCollection" as const, features };
+  }, [stateTopo, fipsMap, splitStateFips]);
+
+  // Region lookup by id for event handlers
+  const regionById = useMemo(() => {
+    const map = new Map<string, Region>();
+    for (const rs of fipsMap.values()) {
+      for (const r of rs) if (!map.has(r.id)) map.set(r.id, r);
+    }
+    return map;
+  }, [fipsMap]);
+
+  const handleRegionClick = useCallback(
+    (geo: any, evt: React.MouseEvent) => {
+      const { regionId, firstFips, atCountyLevel } = geo.properties;
+      if (atCountyLevel) return; // handled by county layer
+      const region = regionById.get(regionId);
+      if (!region) return;
+      if (mergeSourceId !== null) {
+        onMergeTarget(firstFips);
+      } else {
+        onStateClick(firstFips, [region], evt.clientX, evt.clientY);
+      }
     },
-    [fipsMap, mergeSourceId, onStateClick, onMergeTarget]
+    [regionById, mergeSourceId, onStateClick, onMergeTarget]
   );
 
-  const handleStateHover = useCallback(
-    (geo: { id: string }, evt: React.MouseEvent) => {
-      const rs = fipsMap.get(geo.id);
-      if (!rs) return;
-      const stateName = STATE_DATA[geo.id]?.name ?? geo.id;
-      const names = rs.map(r => `${r.name} (${r.party}, ${r.electoralVotes} EV)`).join(" / ");
-      setTooltip({ x: evt.clientX, y: evt.clientY, text: `${stateName}: ${names}` });
+  const handleRegionHover = useCallback(
+    (geo: any, evt: React.MouseEvent) => {
+      const { regionId, atCountyLevel } = geo.properties;
+      if (atCountyLevel) return;
+      const region = regionById.get(regionId);
+      if (!region) return;
+      const label = `${region.name} · ${region.party === "D" ? "Dem" : "Rep"} · ${region.electoralVotes} EV`;
+      setTooltip({ x: evt.clientX, y: evt.clientY, text: label });
     },
-    [fipsMap]
+    [regionById]
   );
 
   const handleCountyClick = useCallback(
     (geo: { id: string }, evt: React.MouseEvent) => {
       const countyFips = String(geo.id).padStart(5, "0");
       const stateFips = countyFips.slice(0, 2);
-      // In interactive district edit mode, cycle the clicked district
       if (interactiveStateFips === stateFips) {
         onInteractiveCountyClick(countyFips);
         return;
@@ -88,14 +150,12 @@ export default function USMap({
       const stateFips = countyFips.slice(0, 2);
       const countyName = (geo as any).properties?.name ?? countyFips;
 
-      // In interactive mode: show district D/R
       if (interactiveStateFips === stateFips) {
         const districtId = interactiveCountyDistrict.get(countyFips);
         const demPct = districtId != null ? interactiveDistrictDem.get(districtId) : undefined;
         const distNum = districtId?.split("-")[1];
         const lean = demPct != null ? `D ${demPct}% / R ${100 - demPct}%` : "";
-        const label = distNum ? `District ${distNum}` : "District";
-        setTooltip({ x: evt.clientX, y: evt.clientY, text: `${countyName} → ${label} · ${lean}` });
+        setTooltip({ x: evt.clientX, y: evt.clientY, text: `${countyName} → District ${distNum ?? "?"} · ${lean}` });
         return;
       }
 
@@ -103,18 +163,10 @@ export default function USMap({
       const regionName = rs?.find(r => r.countyFips?.includes(countyFips))?.name ?? "Split state";
       const demPct = countyDemMap.get(countyFips);
       const lean = demPct != null ? ` · D ${demPct}% / R ${100 - demPct}%` : "";
-      setTooltip({ x: evt.clientX, y: evt.clientY, text: `${countyName} County → ${regionName}${lean}` });
+      setTooltip({ x: evt.clientX, y: evt.clientY, text: `${countyName} → ${regionName}${lean}` });
     },
     [fipsMap, countyDemMap, interactiveStateFips, interactiveCountyDistrict, interactiveDistrictDem]
   );
-
-  // Build SVG split patterns for states that still use the stripe approach (no county data yet)
-  const splitPatterns: { fips: string; parties: string[] }[] = [];
-  for (const [fips, rs] of fipsMap.entries()) {
-    if (rs.length > 1 && !splitStateFips.has(fips)) {
-      splitPatterns.push({ fips, parties: rs.map(r => PARTY_COLORS[r.party]) });
-    }
-  }
 
   return (
     <div className="relative w-full">
@@ -123,38 +175,17 @@ export default function USMap({
         className="w-full h-auto"
         style={{ background: "transparent" }}
       >
-        <defs>
-          {splitPatterns.map(({ fips, parties }) => (
-            <pattern
-              key={fips}
-              id={`split-${fips}`}
-              x="0" y="0"
-              width={parties.length * 8}
-              height="8"
-              patternUnits="userSpaceOnUse"
-              patternTransform="rotate(45 0 0)"
-            >
-              {parties.map((color, i) => (
-                <rect key={i} x={i * 8} y="0" width="8" height="8" fill={color} />
-              ))}
-            </pattern>
-          ))}
-        </defs>
-
-        {/* ── County layer for split states ───────────────────────────────── */}
+        {/* ── County layer ─────────────────────────────────────────────────── */}
         {splitStateFips.size > 0 && (
           <Geographies geography={COUNTY_URL}>
             {({ geographies }) =>
               geographies
-                .filter(geo => {
-                  const cFips = String(geo.id).padStart(5, "0");
-                  return splitStateFips.has(cFips.slice(0, 2));
-                })
+                .filter(geo => splitStateFips.has(String(geo.id).padStart(5, "0").slice(0, 2)))
                 .map(geo => {
                   const cFips = String(geo.id).padStart(5, "0");
                   const committed = countyColorMap.get(cFips);
                   const previewDem = countyDemMap.get(cFips);
-                  const fill = committed ?? (previewDem != null ? countyLeanColor(previewDem) : "#aaa");
+                  const fill = committed ?? (previewDem != null ? countyLeanColor(previewDem) : "#bbb");
                   return (
                     <Geography
                       key={geo.rsmKey}
@@ -177,60 +208,59 @@ export default function USMap({
           </Geographies>
         )}
 
-        {/* ── State layer (skip states shown at county level) ─────────────── */}
-        <Geographies geography={STATE_URL}>
-          {({ geographies }) =>
-            geographies.map(geo => {
-              const fips = geo.id;
-              // If this state is shown at county level, only render its outline (no fill)
-              if (splitStateFips.has(fips)) {
+        {/* ── Merged region layer ──────────────────────────────────────────── */}
+        {regionFeatureCollection && (
+          <Geographies geography={regionFeatureCollection}>
+            {({ geographies }) =>
+              geographies.map(geo => {
+                const { regionId, firstFips, atCountyLevel } = geo.properties;
+                const region = regionById.get(regionId);
+                if (!region) return null;
+
+                const isSource = region.id === mergeSourceId;
+                const fill = atCountyLevel ? "transparent" : PARTY_COLORS[region.party];
+                const stroke = isSource ? "#f59e0b" : atCountyLevel ? "#ffffff" : "#ffffff";
+                const strokeWidth = isSource ? 3 : atCountyLevel ? 1.2 : 1;
+
                 return (
                   <Geography
                     key={geo.rsmKey}
                     geography={geo}
-                    fill="transparent"
-                    stroke="#ffffff"
-                    strokeWidth={1.2}
+                    fill={fill}
+                    stroke={stroke}
+                    strokeWidth={strokeWidth}
+                    style={{
+                      default: { outline: "none", cursor: atCountyLevel ? "default" : mergeSourceId ? "crosshair" : "pointer" },
+                      hover: { outline: "none", filter: atCountyLevel ? "none" : "brightness(1.15)", cursor: atCountyLevel ? "default" : mergeSourceId ? "crosshair" : "pointer" },
+                      pressed: { outline: "none" },
+                    }}
+                    onMouseMove={atCountyLevel ? undefined : (evt: React.MouseEvent) => handleRegionHover(geo, evt)}
+                    onMouseLeave={() => setTooltip(null)}
+                    onClick={atCountyLevel ? undefined : (evt: React.MouseEvent) => handleRegionClick(geo, evt)}
+                  />
+                );
+              })
+            }
+          </Geographies>
+        )}
+
+        {/* Fallback: plain state outlines while topology loads */}
+        {!regionFeatureCollection && (
+          <Geographies geography={STATE_URL}>
+            {({ geographies }) =>
+              geographies.map(geo => {
+                const fips = String(geo.id).padStart(2, "0");
+                const rs = fipsMap.get(fips);
+                const fill = rs ? PARTY_COLORS[rs[0].party] : "#ccc";
+                return (
+                  <Geography key={geo.rsmKey} geography={geo} fill={fill} stroke="#fff" strokeWidth={0.8}
                     style={{ default: { outline: "none" }, hover: { outline: "none" }, pressed: { outline: "none" } }}
                   />
                 );
-              }
-
-              const rs = fipsMap.get(fips);
-              if (!rs) return null;
-
-              const isSource = rs.some(r => r.id === mergeSourceId);
-              const region = rs[0];
-              const isMergedConstituent = region.constituentFips.length > 1;
-              const fill =
-                rs.length > 1
-                  ? `url(#split-${fips})`
-                  : PARTY_COLORS[region.party];
-
-              // Suppress internal borders within merged regions by matching stroke to fill
-              const stroke = isSource ? "#f59e0b" : isMergedConstituent ? PARTY_COLORS[region.party] : "#ffffff";
-              const strokeWidth = isSource ? 3 : isMergedConstituent ? 0.3 : 0.8;
-
-              return (
-                <Geography
-                  key={geo.rsmKey}
-                  geography={geo}
-                  fill={fill}
-                  stroke={stroke}
-                  strokeWidth={strokeWidth}
-                  style={{
-                    default: { outline: "none", cursor: mergeSourceId ? "crosshair" : "pointer" },
-                    hover: { outline: "none", filter: "brightness(1.18)", cursor: mergeSourceId ? "crosshair" : "pointer" },
-                    pressed: { outline: "none", filter: "brightness(0.82)" },
-                  }}
-                  onMouseMove={(evt: React.MouseEvent) => handleStateHover(geo, evt)}
-                  onMouseLeave={() => setTooltip(null)}
-                  onClick={(evt: React.MouseEvent) => handleStateClick(geo, evt)}
-                />
-              );
-            })
-          }
-        </Geographies>
+              })
+            }
+          </Geographies>
+        )}
       </ComposableMap>
 
       {tooltip && (

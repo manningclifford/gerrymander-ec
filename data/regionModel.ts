@@ -9,6 +9,8 @@ export type Region = {
   electoralVotes: number;
   population: number;
   demPct: number;
+  senD: number;  // Democrat senate seats for this region
+  senR: number;  // Republican senate seats for this region
   constituentFips: string[];  // original state FIPS codes in this region
   isSplitPiece: boolean;
   splitGroupId?: string;
@@ -25,6 +27,8 @@ export function buildInitialRegions(): Region[] {
     electoralVotes: ELECTORAL_VOTES[fips],
     population: data.population,
     demPct: data.demPct,
+    senD: data.senD,
+    senR: data.senR,
     constituentFips: [fips],
     isSplitPiece: false,
   }));
@@ -40,7 +44,12 @@ export function computeSplitEVs(baseEV: number, fractions: number[]): number[] {
 // ── Operations ────────────────────────────────────────────────────────────────
 
 export function flipParty(regions: Region[], regionId: string): Region[] {
-  return regions.map(r => (r.id === regionId ? { ...r, party: r.party === "D" ? "R" : "D" } : r));
+  return regions.map(r => {
+    if (r.id !== regionId) return r;
+    const newParty: Party = r.party === "D" ? "R" : "D";
+    const totalSen = r.senD + r.senR;
+    return { ...r, party: newParty, senD: newParty === "D" ? totalSen : 0, senR: newParty === "R" ? totalSen : 0 };
+  });
 }
 
 export function renameRegion(regions: Region[], regionId: string, name: string): Region[] {
@@ -79,6 +88,9 @@ export function splitRegion(
     electoralVotes: evs[i],
     population: Math.round(target.population * fracs[i]),
     demPct: piece.demPct ?? target.demPct,
+    // Each new state gets 2 senators based on its party
+    senD: piece.party === "D" ? 2 : 0,
+    senR: piece.party === "R" ? 2 : 0,
     constituentFips: [fips],
     isSplitPiece: true,
     splitGroupId: groupId,
@@ -102,6 +114,8 @@ export function unsplitRegion(regions: Region[], splitGroupId: string): Region[]
     electoralVotes: ELECTORAL_VOTES[fips],
     population: data.population,
     demPct: data.demPct,
+    senD: data.senD,
+    senR: data.senR,
     constituentFips: [fips],
     isSplitPiece: false,
   };
@@ -125,6 +139,9 @@ export function mergeRegions(regions: Region[], idA: string, idB: string): Regio
     electoralVotes: mergedEV,
     population: mergedPop,
     demPct: mergedDemPct,
+    // Merged state gets 2 senators based on majority party
+    senD: party === "D" ? 2 : 0,
+    senR: party === "R" ? 2 : 0,
     constituentFips: [...a.constituentFips, ...b.constituentFips],
     isSplitPiece: false,
   };
@@ -143,6 +160,8 @@ export function unmergeRegion(regions: Region[], regionId: string): Region[] {
       electoralVotes: ELECTORAL_VOTES[fips],
       population: data.population,
       demPct: data.demPct,
+      senD: data.senD,
+      senR: data.senR,
       constituentFips: [fips],
       isSplitPiece: false,
     };
