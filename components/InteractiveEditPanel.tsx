@@ -12,7 +12,7 @@ type Props = {
   stateFips: string;
   numPieces: number;
   groups: DistrictGroup[];
-  districtPiece: Map<string, number>;
+  countyPiece: Map<string, number>;
   loading: boolean;
   onNumPiecesChange: (n: number) => void;
   onConfirm: () => void;
@@ -24,7 +24,7 @@ export default function InteractiveEditPanel({
   stateFips,
   numPieces,
   groups,
-  districtPiece,
+  countyPiece,
   loading,
   onNumPiecesChange,
   onConfirm,
@@ -33,26 +33,32 @@ export default function InteractiveEditPanel({
   const totalEV = ELECTORAL_VOTES[stateFips] ?? 3;
 
   const pieceData = useMemo(() => {
-    const pieces = Array.from({ length: numPieces }, () => ({
-      pop: 0,
-      demWeighted: 0,
-      districtCount: 0,
-    }));
+    // Build per-county stats from district groups
+    const countyStats = new Map<string, { estPop: number; demPct: number }>();
     for (const g of groups) {
-      const idx = Math.min(districtPiece.get(g.districtId) ?? 0, numPieces - 1);
-      pieces[idx].pop += g.estPop;
-      pieces[idx].demWeighted += g.demPct * g.estPop;
-      pieces[idx].districtCount += 1;
+      const popPerCounty = g.estPop / Math.max(g.countyFips.length, 1);
+      for (const fips of g.countyFips) countyStats.set(fips, { estPop: popPerCounty, demPct: g.demPct });
+    }
+
+    const pieces = Array.from({ length: numPieces }, () => ({ pop: 0, demWeighted: 0, countyCount: 0 }));
+    for (const [countyFips, piece] of countyPiece) {
+      const idx = Math.min(piece, numPieces - 1);
+      const cs = countyStats.get(countyFips);
+      if (cs) {
+        pieces[idx].pop += cs.estPop;
+        pieces[idx].demWeighted += cs.demPct * cs.estPop;
+        pieces[idx].countyCount += 1;
+      }
     }
     const totalPop = pieces.reduce((s, p) => s + p.pop, 0) || 1;
     const fracs = pieces.map(p => p.pop / totalPop);
     const evs = computeSplitEVs(totalEV, fracs);
     return pieces.map((p, i) => ({
       ev: evs[i],
-      districtCount: p.districtCount,
+      countyCount: p.countyCount,
       demPct: p.pop > 0 ? Math.round(p.demWeighted / p.pop) : 50,
     }));
-  }, [numPieces, groups, districtPiece, totalEV]);
+  }, [numPieces, groups, countyPiece, totalEV]);
 
   return (
     <div
@@ -66,7 +72,7 @@ export default function InteractiveEditPanel({
       >
         <div>
           <div className="font-bold text-sm">Splitting {stateName}</div>
-          <div className="text-blue-200 text-xs mt-0.5">Click districts on the map to reassign</div>
+          <div className="text-blue-200 text-xs mt-0.5">Click counties on the map to reassign</div>
         </div>
         <button onClick={onCancel} className="text-blue-300 hover:text-white text-lg leading-none px-1">
           ✕
@@ -116,7 +122,7 @@ export default function InteractiveEditPanel({
                   </span>
                 </div>
                 <div className="text-[10px] text-gray-400 mb-1.5">
-                  {piece.districtCount} district{piece.districtCount !== 1 ? "s" : ""}
+                  {piece.countyCount} county{piece.countyCount !== 1 ? "ies" : ""}
                 </div>
                 <div className="flex h-1.5 rounded-full overflow-hidden">
                   <div style={{ width: `${piece.demPct}%`, background: "#1a4db5" }} />

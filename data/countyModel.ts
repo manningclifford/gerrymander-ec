@@ -263,6 +263,25 @@ export function buildInitialDistrictPieces(
   return map;
 }
 
+// Sort counties by district centroid and divide evenly — guarantees no empty pieces
+export function buildInitialCountyPieces(
+  groups: DistrictGroup[],
+  numPieces: number,
+  axis: SplitAxis = "NS",
+): Map<string, number> {
+  const sorted = [...groups].sort((a, b) =>
+    axis === "NS" ? b.lat - a.lat : a.lng - b.lng
+  );
+  // Flatten counties in district axis-order
+  const allCounties: string[] = sorted.flatMap(g => g.countyFips);
+  const total = allCounties.length;
+  const map = new Map<string, number>();
+  allCounties.forEach((fips, i) => {
+    map.set(fips, Math.min(Math.floor((i * numPieces) / Math.max(total, 1)), numPieces - 1));
+  });
+  return map;
+}
+
 export function defaultPieceNames(stateName: string, count: number, axis: SplitAxis): string[] {
   if (axis === "NS") {
     const labels = ["North", "Upper", "Central", "Lower", "South", "Far South"];

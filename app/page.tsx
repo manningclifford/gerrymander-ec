@@ -22,6 +22,7 @@ import {
   DistrictGroup,
   loadStateDistrictGroups,
   buildInitialDistrictPieces,
+  buildInitialCountyPieces,
   defaultPieceNames,
   computeCountySplit,
 } from "@/data/countyModel";
@@ -42,9 +43,18 @@ type InteractiveEdit = {
   numPieces: number;
   groups: DistrictGroup[];
   countyToDistrict: Map<string, string>;
-  districtPiece: Map<string, number>;
+  countyPiece: Map<string, number>;  // countyFips → pieceIndex
   loading: boolean;
 };
+
+function districtPieceToCountyPiece(groups: DistrictGroup[], districtPiece: Map<string, number>): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const g of groups) {
+    const piece = districtPiece.get(g.districtId) ?? 0;
+    for (const fips of g.countyFips) map.set(fips, piece);
+  }
+  return map;
+}
 
 // ── Preset helpers ─────────────────────────────────────────────────────────
 
@@ -96,8 +106,7 @@ export default function Home() {
   const interactiveCountyColors = useMemo((): Map<string, string> => {
     if (!interactiveEdit || interactiveEdit.loading) return new Map();
     const map = new Map<string, string>();
-    for (const [countyFips, districtId] of interactiveEdit.countyToDistrict) {
-      const piece = interactiveEdit.districtPiece.get(districtId) ?? 0;
+    for (const [countyFips, piece] of interactiveEdit.countyPiece) {
       map.set(countyFips, PIECE_COLORS[Math.min(piece, PIECE_COLORS.length - 1)]);
     }
     return map;
@@ -108,18 +117,6 @@ export default function Home() {
     for (const [k, v] of interactiveCountyColors) map.set(k, v);
     return map;
   }, [regions, interactiveCountyColors]);
-
-  // Which states show county-level detail
-  const splitStateFips = useMemo(() => {
-    const s = new Set<string>();
-    for (const r of regions) {
-      if (r.isSplitPiece && r.countyFips && r.countyFips.length > 0) {
-        s.add(r.constituentFips[0]);
-      }
-    }
-    if (interactiveEdit && !interactiveEdit.loading) s.add(interactiveEdit.stateFips);
-    return s;
-  }, [regions, interactiveEdit]);
 
   // District info for interactive hover tooltips
   const interactiveCountyDistrict = useMemo(() =>
@@ -210,7 +207,7 @@ export default function Home() {
     setInteractiveEdit({
       regionId, stateFips, stateName: region.name,
       numPieces: 2, groups: [], countyToDistrict: new Map(),
-      districtPiece: new Map(), loading: true,
+      countyPiece: new Map(), loading: true,
     });
     setPopup(null);
 
@@ -218,23 +215,22 @@ export default function Home() {
     if (!result) { setInteractiveEdit(null); return; }
 
     const districtPiece = buildInitialDistrictPieces(result.groups, 2, "NS");
+    const countyPiece = districtPieceToCountyPiece(result.groups, districtPiece);
     setInteractiveEdit(prev => prev ? {
       ...prev, groups: result.groups,
       countyToDistrict: result.countyToDistrict,
-      districtPiece, loading: false,
+      countyPiece, loading: false,
     } : null);
   }, [regions]);
 
   const handleDistrictClick = useCallback((countyFips: string) => {
     setInteractiveEdit(prev => {
       if (!prev || prev.loading) return prev;
-      const districtId = prev.countyToDistrict.get(countyFips);
-      if (!districtId) return prev;
-      const current = prev.districtPiece.get(districtId) ?? 0;
+      const current = prev.countyPiece.get(countyFips) ?? 0;
       const next = (current + 1) % prev.numPieces;
-      const newMap = new Map(prev.districtPiece);
-      newMap.set(districtId, next);
-      return { ...prev, districtPiece: newMap };
+      const newMap = new Map(prev.countyPiece);
+      newMap.set(countyFips, next);
+      return { ...prev, countyPiece: newMap };
     });
   }, []);
 
@@ -242,34 +238,44 @@ export default function Home() {
     setInteractiveEdit(prev => {
       if (!prev || prev.loading) return prev;
       const districtPiece = buildInitialDistrictPieces(prev.groups, n, "NS");
-      return { ...prev, numPieces: n, districtPiece };
+      const countyPiece = districtPieceToCountyPiece(prev.groups, districtPiece);
+      return { ...prev, numPieces: n, countyPiece };
     });
   }, []);
 
   const handleInteractiveConfirm = useCallback(() => {
     if (!interactiveEdit || interactiveEdit.loading) return;
-    const { regionId, stateName, numPieces, groups, districtPiece } = interactiveEdit;
+    const { regionId, stateName, numPieces, groups, countyPiece } = interactiveEdit;
 
-    const pieceGroups: DistrictGroup[][] = Array.from({ length: numPieces }, () => []);
+    // Group counties by piece index
+    const pieceFips: string[][] = Array.from({ length: numPieces }, () => []);
+    for (const [countyFips, piece] of countyPiece) {
+      pieceFips[Math.min(piece, numPieces - 1)].push(countyFips);
+    }
+
+    // Build county-level stats from district groups (distribute each district's pop/dem evenly across its counties)
+    const countyStats = new Map<string, { estPop: number; demPct: number }>();
     for (const g of groups) {
-      const idx = Math.min(districtPiece.get(g.districtId) ?? 0, numPieces - 1);
-      pieceGroups[idx].push(g);
+      const popPerCounty = g.estPop / Math.max(g.countyFips.length, 1);
+      for (const fips of g.countyFips) countyStats.set(fips, { estPop: popPerCounty, demPct: g.demPct });
     }
 
     const totalPop = groups.reduce((s, g) => s + g.estPop, 0) || 1;
     const names = defaultPieceNames(stateName, numPieces, "NS");
 
-    const pieces: SplitPiece[] = pieceGroups.map((pgs, i) => {
-      const pop = pgs.reduce((s, g) => s + g.estPop, 0);
-      const demPct = pop > 0
-        ? Math.round(pgs.reduce((s, g) => s + g.demPct * g.estPop, 0) / pop)
-        : 50;
+    const pieces: SplitPiece[] = pieceFips.map((cfips, i) => {
+      let pop = 0, wtDem = 0;
+      for (const fips of cfips) {
+        const cs = countyStats.get(fips);
+        if (cs) { pop += cs.estPop; wtDem += cs.demPct * cs.estPop; }
+      }
+      const demPct = pop > 0 ? Math.round(wtDem / pop) : 50;
       return {
         name: names[i] ?? `Part ${i + 1} ${stateName}`,
         party: (demPct > 50 ? "D" : "R") as Party,
         fraction: pop / totalPop,
         demPct,
-        countyFips: pgs.flatMap(g => g.countyFips),
+        countyFips: cfips,
       };
     });
 
@@ -419,7 +425,6 @@ export default function Home() {
               fipsMap={fipsMap}
               countyColorMap={countyColorMap}
               countyDemMap={new Map()}
-              splitStateFips={splitStateFips}
               mergeSourceId={mergeSourceId}
               interactiveStateFips={interactiveEdit?.stateFips ?? null}
               interactiveCountyDistrict={interactiveCountyDistrict}
@@ -501,7 +506,7 @@ export default function Home() {
           stateFips={interactiveEdit.stateFips}
           numPieces={interactiveEdit.numPieces}
           groups={interactiveEdit.groups}
-          districtPiece={interactiveEdit.districtPiece}
+          countyPiece={interactiveEdit.countyPiece}
           loading={interactiveEdit.loading}
           onNumPiecesChange={handleInteractiveNumPieces}
           onConfirm={handleInteractiveConfirm}
